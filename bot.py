@@ -9,6 +9,11 @@ from openai import OpenAI
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
+from bizimhesap_api_client import (
+    ApiSalePayload,
+    BizimHesapApiClient,
+    BizimHesapApiConfig,
+)
 from bizimhesap_client import BizimHesapClient, BizimHesapConfig, SalePayload
 from command_parser import SaleCommandParser
 
@@ -33,6 +38,11 @@ BIZIMHESAP_PASSWORD = os.getenv("BIZIMHESAP_PASSWORD", "")
 BIZIMHESAP_COMPANY_NAME = os.getenv("BIZIMHESAP_COMPANY_NAME", "for elektrik")
 HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
 
+BIZIMHESAP_API_BASE_URL = os.getenv("BIZIMHESAP_API_BASE_URL", "https://bizimhesap.com")
+BIZIMHESAP_API_KEY = os.getenv("BIZIMHESAP_API_KEY", "BZMHB2B724018943908D0B82491F203F")
+BIZIMHESAP_API_TOKEN = os.getenv("BIZIMHESAP_API_TOKEN", "")
+BIZIMHESAP_FIRM_ID = os.getenv("BIZIMHESAP_FIRM_ID", "")
+
 if not TELEGRAM_BOT_TOKEN:
     raise RuntimeError("TELEGRAM_BOT_TOKEN gerekli.")
 
@@ -46,6 +56,18 @@ bizimhesap = BizimHesapClient(
         company_name=BIZIMHESAP_COMPANY_NAME,
         headless=HEADLESS,
     )
+)
+bizimhesap_api = (
+    BizimHesapApiClient(
+        BizimHesapApiConfig(
+            base_url=BIZIMHESAP_API_BASE_URL,
+            key=BIZIMHESAP_API_KEY,
+            token=BIZIMHESAP_API_TOKEN,
+            firm_id=BIZIMHESAP_FIRM_ID,
+        )
+    )
+    if BIZIMHESAP_API_TOKEN and BIZIMHESAP_FIRM_ID
+    else None
 )
 
 
@@ -113,19 +135,29 @@ async def _process_command_text(update: Update, text: str) -> None:
             await message.reply_text("Satış komutu net anlaşılmadı. Lütfen tekrar dene.")
             return
 
-        payload = SalePayload(
-            customer_name=parsed.customer_name,
-            product_name=parsed.product_name,
-            quantity=parsed.quantity,
-            note=parsed.note,
-        )
-        bizimhesap.create_sale(payload)
+        if bizimhesap_api:
+            bizimhesap_api.create_sale(
+                ApiSalePayload(
+                    customer_name=parsed.customer_name,
+                    product_query=parsed.product_name,
+                    quantity=parsed.quantity,
+                    note=parsed.note,
+                )
+            )
+        else:
+            payload = SalePayload(
+                customer_name=parsed.customer_name,
+                product_name=parsed.product_name,
+                quantity=parsed.quantity,
+                note=parsed.note,
+            )
+            bizimhesap.create_sale(payload)
         await message.reply_text(
             f"Satış işlendi:\n"
-            f"- Müşteri: {payload.customer_name}\n"
-            f"- Ürün: {payload.product_name}\n"
-            f"- Adet: {payload.quantity}\n"
-            f"- Açıklama: {payload.note}"
+            f"- Müşteri: {parsed.customer_name}\n"
+            f"- Ürün: {parsed.product_name}\n"
+            f"- Adet: {parsed.quantity}\n"
+            f"- Açıklama: {parsed.note}"
         )
     except Exception as exc:
         logger.exception("Komut işleme hatası")
