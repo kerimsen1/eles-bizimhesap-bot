@@ -135,22 +135,34 @@ async def _process_command_text(update: Update, text: str) -> None:
             await message.reply_text("Satış komutu net anlaşılmadı. Lütfen tekrar dene.")
             return
 
+        payload = SalePayload(
+            customer_name=parsed.customer_name,
+            product_name=parsed.product_name,
+            quantity=parsed.quantity,
+            note=parsed.note,
+        )
+
         if bizimhesap_api:
-            bizimhesap_api.create_sale(
-                ApiSalePayload(
-                    customer_name=parsed.customer_name,
-                    product_query=parsed.product_name,
-                    quantity=parsed.quantity,
-                    note=parsed.note,
+            try:
+                bizimhesap_api.create_sale(
+                    ApiSalePayload(
+                        customer_name=parsed.customer_name,
+                        product_query=parsed.product_name,
+                        quantity=parsed.quantity,
+                        note=parsed.note,
+                    )
                 )
-            )
+            except Exception as api_exc:
+                # API Key/Token yetkisizse panel otomasyonuna geri düş.
+                msg = str(api_exc).lower()
+                if "kimlik doğrulama hatası (401)" in msg or "api hata 401" in msg:
+                    await message.reply_text(
+                        "API yetkisi reddedildi (401), panel moduyla satış deneniyor..."
+                    )
+                    bizimhesap.create_sale(payload)
+                else:
+                    raise
         else:
-            payload = SalePayload(
-                customer_name=parsed.customer_name,
-                product_name=parsed.product_name,
-                quantity=parsed.quantity,
-                note=parsed.note,
-            )
             bizimhesap.create_sale(payload)
         await message.reply_text(
             f"Satış işlendi:\n"
