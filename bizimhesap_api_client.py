@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 
@@ -34,11 +35,67 @@ class BizimHesapApiClient:
             "Content-Type": "application/json",
         }
 
+    def _base_urls(self) -> list[str]:
+        raw = (self.cfg.base_url or "").strip()
+        if not raw:
+            raw = "https://bizimhesap.com"
+        if "://" not in raw:
+            raw = f"https://{raw}"
+        parsed = urlparse(raw)
+        host = parsed.netloc.lower()
+
+        urls: list[str] = [raw.rstrip("/")]
+        # Panel URL'si verilmişse resmi API hostuna otomatik fallback et.
+        if "uygulama.bizimhesap.com" in host:
+            urls.append("https://bizimhesap.com")
+        elif "bizimhesap.com" in host and host != "bizimhesap.com":
+            urls.append("https://bizimhesap.com")
+
+        # Tekilleştir
+        unique: list[str] = []
+        for u in urls:
+            if u not in unique:
+                unique.append(u)
+        return unique
+
+    def _request_json(self, method: str, path: str, json_body: dict[str, Any] | None = None) -> Any:
+        last_err: str = ""
+        got_401 = False
+        tried: list[str] = []
+        for base in self._base_urls():
+            url = f"{base}{path}"
+            tried.append(url)
+            try:
+                res = requests.request(
+                    method=method,
+                    url=url,
+                    headers=self._headers(),
+                    json=json_body,
+                    timeout=30,
+                )
+            except requests.RequestException as exc:
+                last_err = str(exc)
+                continue
+
+            if res.status_code == 401:
+                got_401 = True
+                last_err = f"{res.status_code} {res.text[:300]}"
+                continue
+
+            if res.status_code >= 400:
+                raise RuntimeError(f"API hata {res.status_code}: {res.text[:400]}")
+            return res.json()
+
+        if got_401:
+            raise RuntimeError(
+                "BizimHesap API kimlik doğrulama hatası (401). "
+                "Key/Token geçersiz ya da bu API'ye yetkili değil. "
+                f"Denenen adresler: {', '.join(tried)}"
+            )
+        raise RuntimeError(f"API baglanti hatasi: {last_err or 'bilinmeyen hata'}")
+
     def _get_products(self) -> list[dict[str, Any]]:
-        url = f"{self.cfg.base_url}/api/b2b/products"
-        res = requests.get(url, headers=self._headers(), timeout=30)
-        res.raise_for_status()
-        data = res.json()
+        data = self._request_json("GET", "/api/b2b/products")
         if isinstance(data, list):
             return data
         return data.get("data", [])
@@ -112,11 +169,7 @@ class BizimHesapApiClient:
             },
         }
 
-        url = f"{self.cfg.base_url}/api/b2b/addinvoice"
-        res = requests.post(url, headers=self._headers(), json=body, timeout=30)
-        if res.status_code >= 400:
-            raise RuntimeError(f"API hata {res.status_code}: {res.text[:400]}")
-        data = res.json()
+        data = self._request_json("POST", "/api/b2b/addinvoice", json_body=body)
         if data.get("error"):
             raise RuntimeError(f"API hata: {data.get('error')}")
         return data
