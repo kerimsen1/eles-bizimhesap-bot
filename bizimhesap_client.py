@@ -11,7 +11,6 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
-from webdriver_manager.chrome import ChromeDriverManager
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.remote.webelement import WebElement
 
@@ -60,12 +59,19 @@ class BizimHesapClient:
         opts.add_argument("--disable-dev-shm-usage")
         opts.add_argument("--window-size=1600,1000")
 
-        service = (
-            Service(chromedriver_path)
-            if chromedriver_path
-            else Service(ChromeDriverManager().install())
-        )
-        return webdriver.Chrome(service=service, options=opts)
+        if not chromedriver_path:
+            raise RuntimeError(
+                "CHROMEDRIVER_PATH tanimli degil. Railway Variables'a "
+                "/usr/bin/chromedriver girilmeli."
+            )
+
+        service = Service(chromedriver_path)
+        driver = webdriver.Chrome(service=service, options=opts)
+        # Panel tarafinda uzun/belirsiz beklemeleri engelle.
+        driver.set_page_load_timeout(30)
+        driver.set_script_timeout(30)
+        driver.implicitly_wait(0)
+        return driver
 
     def _find_first(
         self, driver: webdriver.Chrome, selectors: Iterable[Tuple[str, str]]
