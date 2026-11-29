@@ -35,11 +35,8 @@ HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
 
 if not TELEGRAM_BOT_TOKEN:
     raise RuntimeError("TELEGRAM_BOT_TOKEN gerekli.")
-if not OPENAI_API_KEY:
-    raise RuntimeError("OPENAI_API_KEY gerekli.")
 
-
-openai_client = OpenAI(api_key=OPENAI_API_KEY)
+openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 parser = SaleCommandParser(client=openai_client, model=OPENAI_MODEL)
 bizimhesap = BizimHesapClient(
     BizimHesapConfig(
@@ -81,6 +78,13 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not update.effective_chat or not update.message or not update.message.voice:
         return
     if not is_allowed(update.effective_chat.id):
+        return
+
+    if not openai_client:
+        await update.message.reply_text(
+            "Sesli komut için OpenAI API anahtarı gerekli. "
+            "Şimdilik yazılı komutla devam edebilirsin."
+        )
         return
 
     await update.message.reply_text("Ses alındı, yazıya çeviriyorum...")
@@ -125,6 +129,14 @@ async def _process_command_text(update: Update, text: str) -> None:
         )
     except Exception as exc:
         logger.exception("Komut işleme hatası")
+        txt = str(exc)
+        if "insufficient_quota" in txt or "credit_balance_exhausted" in txt:
+            await message.reply_text(
+                "OpenAI kredisi bitti, bu yüzden AI çözümleme yapılamadı. "
+                "Yazılı komutları basit formatta dene: "
+                "'2 adet URUN KODU MUSTERIYE çıkış yap'."
+            )
+            return
         await message.reply_text(f"Hata oluştu: {exc}")
 
 
