@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from tempfile import NamedTemporaryFile
@@ -69,6 +70,7 @@ bizimhesap_api = (
     if BIZIMHESAP_API_TOKEN and BIZIMHESAP_FIRM_ID
     else None
 )
+sale_lock = asyncio.Lock()
 
 
 def is_allowed(chat_id: int) -> bool:
@@ -129,59 +131,75 @@ async def _process_command_text(update: Update, text: str) -> None:
     message = update.message
     if not message:
         return
-    try:
-        parsed = parser.parse(text)
-        if not parsed:
-            await message.reply_text("Satış komutu net anlaşılmadı. Lütfen tekrar dene.")
-            return
+    if sale_lock.locked():
+        await message.reply_text("Önceki satış işlemi devam ediyor, lütfen birkaç saniye bekle.")
+        return
 
-        payload = SalePayload(
-            customer_name=parsed.customer_name,
-            product_name=parsed.product_name,
-            quantity=parsed.quantity,
-            note=parsed.note,
-        )
+    async with sale_lock:
+        try:
+            parsed = parser.parse(text)
+            if not parsed:
+                await message.reply_text("Satış komutu net anlaşılmadı. Lütfen tekrar dene.")
+                return
 
-        if bizimhesap_api:
-            try:
-                bizimhesap_api.create_sale(
-                    ApiSalePayload(
-                        customer_name=parsed.customer_name,
-                        product_query=parsed.product_name,
-                        quantity=parsed.quantity,
-                        note=parsed.note,
-                    )
-                )
-            except Exception as api_exc:
-                # API Key/Token yetkisizse panel otomasyonuna geri düş.
-                msg = str(api_exc).lower()
-                if "kimlik doğrulama hatası (401)" in msg or "api hata 401" in msg:
-                    await message.reply_text(
-                        "API yetkisi reddedildi (401), panel moduyla satış deneniyor..."
-                    )
-                    bizimhesap.create_sale(payload)
-                else:
-                    raise
-        else:
-            bizimhesap.create_sale(payload)
-        await message.reply_text(
-            f"Satış işlendi:\n"
-            f"- Müşteri: {parsed.customer_name}\n"
-            f"- Ürün: {parsed.product_name}\n"
-            f"- Adet: {parsed.quantity}\n"
-            f"- Açıklama: {parsed.note}"
-        )
-    except Exception as exc:
-        logger.exception("Komut işleme hatası")
-        txt = str(exc)
-        if "insufficient_quota" in txt or "credit_balance_exhausted" in txt:
-            await message.reply_text(
-                "OpenAI kredisi bitti, bu yüzden AI çözümleme yapılamadı. "
-                "Yazılı komutları basit formatta dene: "
-                "'2 adet URUN KODU MUSTERIYE çıkış yap'."
+            payload = SalePayload(
+                customer_name=parsed.customer_name,
+                product_name=parsed.product_name,
+                quantity=parsed.quantity,
+                note=parsed.note,
             )
-            return
-        await message.reply_text(f"Hata oluştu: {exc}")
+
+            if bizimhesap_api:
+                try:
+                    await asyncio.to_thread(
+                        bizimhesap_api.create_sale,
+                        ApiSalePayload(
+                            customer_name=parsed.customer_name,
+                            product_query=parsed.product_name,
+                            quantity=parsed.quantity,
+                            note=parsed.note,
+                        ),
+                    )
+                except Exception as api_exc:
+                    # API Key/Token yetkisizse panel otomasyonuna geri düş.
+                    msg = str(api_exc).lower()
+                    if "kimlik doğrulama hatası (401)" in msg or "api hata 401" in msg:
+                        await message.reply_text(
+                            "API yetkisi reddedildi (401), panel moduyla satış deneniyor..."
+                        )
+                        await asyncio.wait_for(
+                            asyncio.to_thread(bizimhesap.create_sale, payload), timeout=120
+                        )
+                    else:
+                        raise
+            else:
+                await asyncio.wait_for(
+                    asyncio.to_thread(bizimhesap.create_sale, payload), timeout=120
+                )
+
+            await message.reply_text(
+                f"Satış işlendi:\n"
+                f"- Müşteri: {parsed.customer_name}\n"
+                f"- Ürün: {parsed.product_name}\n"
+                f"- Adet: {parsed.quantity}\n"
+                f"- Açıklama: {parsed.note}"
+            )
+        except asyncio.TimeoutError:
+            await message.reply_text(
+                "Panel otomasyonu zaman aşımına uğradı (120sn). "
+                "Panelde oturum/firma seçimi veya ekran yapısı kontrol edilmeli."
+            )
+        except Exception as exc:
+            logger.exception("Komut işleme hatası")
+            txt = str(exc)
+            if "insufficient_quota" in txt or "credit_balance_exhausted" in txt:
+                await message.reply_text(
+                    "OpenAI kredisi bitti, bu yüzden AI çözümleme yapılamadı. "
+                    "Yazılı komutları basit formatta dene: "
+                    "'2 adet URUN KODU MUSTERIYE çıkış yap'."
+                )
+                return
+            await message.reply_text(f"Hata oluştu: {exc}")
 
 
 def main() -> None:
