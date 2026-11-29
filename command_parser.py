@@ -67,49 +67,60 @@ class SaleCommandParser:
         if not source:
             return None
 
+        source = (
+            source.replace("’", "'")
+            .replace("çıkış", "cikis")
+            .replace("satış", "satis")
+            .replace("ÇIKIŞ", "cikis")
+            .replace("SATIŞ", "satis")
+        )
+
         note = ""
         note_match = re.search(r"(?:açıklama|aciklama)\s*[:\-]?\s*(.+)$", source, re.I)
         if note_match:
             note = note_match.group(1).strip()
             source = source[: note_match.start()].strip(" ,.-")
 
+        # Fiil kısmını düşür.
+        source = re.sub(
+            r"\b(satis\s*yapildi|satis\s*yap|cikis\s*yap|cikis)\b",
+            " ",
+            source,
+            flags=re.I,
+        )
+        source = re.sub(r"\s+", " ", source).strip()
+
         qty_match = re.search(r"(\d+(?:[.,]\d+)?)", source)
         quantity = float(qty_match.group(1).replace(",", ".")) if qty_match else 1.0
 
         clean = source.lower()
-        for token in [
-            "satış yapıldı",
-            "satış yap",
-            "satis yapildi",
-            "satis yap",
-            "çıkış yap",
-            "cikis yap",
-            "çıkış",
-            "cikis",
-            "adet",
-            "tane",
-        ]:
-            clean = clean.replace(token, " ")
+        for token in ["adet", "tane"]:
+            clean = re.sub(rf"\b{token}\b", " ", clean)
         clean = re.sub(r"\s+", " ", clean).strip()
 
-        # "X'e/ya satış yap" kalıbından müşteri çıkar.
-        customer_match = re.search(r"(.+?)\s+(?:e|a|ye|ya)$", clean)
-        if customer_match:
-            customer_name = customer_match.group(1).strip()
-            left_part = clean[: customer_match.start()].strip()
-        else:
-            # Alternatif: son kelime müşteri kabul edilir.
-            parts = clean.split()
-            if len(parts) < 2:
-                return None
-            customer_name = parts[-1].strip()
-            left_part = " ".join(parts[:-1]).strip()
+        # Sondaki "e/a/ye/ya" yönelme ekini yakala.
+        # Örnek: "1020103 eles e" -> product=1020103, customer=eles
+        base_match = re.search(
+            r"^(?P<body>.+?)\s+(?P<dative>e|a|ye|ya)$",
+            clean,
+            flags=re.I,
+        )
+        if not base_match:
+            return None
+        body = base_match.group("body").strip()
 
-        # Ürün bilgisini soldan çıkarırken adet sayısını at.
+        # quantity metnini ilk geçtiği yerden düşür.
         if qty_match:
             qty_text = qty_match.group(1).replace(",", ".")
-            left_part = left_part.replace(qty_text, " ", 1).strip()
-        product_name = re.sub(r"\s+", " ", left_part).strip(" ,.-")
+            body = body.replace(qty_text, " ", 1)
+        body = re.sub(r"\s+", " ", body).strip()
+
+        # Basit ve stabil kural: son kelime müşteri, soldaki ürün.
+        parts = body.split()
+        if len(parts) < 2:
+            return None
+        customer_name = parts[-1].strip(" ,.-'")
+        product_name = " ".join(parts[:-1]).strip(" ,.-'")
 
         if not product_name or not customer_name:
             return None
